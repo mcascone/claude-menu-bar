@@ -1,6 +1,6 @@
 # Claude Usage menu bar
 
-Shows your Claude plan limits (5-hour session, weekly) in the macOS menu bar, e.g. `5h 12%  7d 35%`. Turns orange at 75%, red at 90%. Click for reset times, per-model weekly limits and monthly usage credits spent (e.g. `$48.17 / $100.00 (48%)`), or to switch to horizontal or vertical bars.
+Shows your Claude plan limits (5-hour session, weekly) in the macOS menu bar, e.g. `5h 12%  7d 35%`. Turns orange at 75%, red at 90%. Click for reset times, per-model weekly limits and monthly usage credits spent (e.g. `$48.17 / $100.00 (48%)`), or to switch to horizontal or vertical bars. **Show Usage Credits** adds the credits as a third meter (`$`) in the menu bar.
 
 | Choice | Display |
 | --- | --- |

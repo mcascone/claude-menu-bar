@@ -25,8 +25,8 @@ struct Limit {
     }
   }
 
-  // Only limits with a short name appear in the menu bar itself.
-  var shortName: String? { ["five_hour": "5h", "seven_day": "7d"][key] }
+  // Only limits with a short name appear in the menu bar itself (usage credits only when switched on in the menu).
+  var shortName: String? { ["five_hour": "5h", "seven_day": "7d", "extra_usage": "$"][key] }
 }
 
 enum UsageError: LocalizedError {
@@ -251,7 +251,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   func render() {
     let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-    let summary = limits.filter { $0.shortName != nil }
+    let showCredits = UserDefaults.standard.bool(forKey: "showCredits")
+    let summary = limits.filter { $0.shortName != nil && ($0.key != "extra_usage" || showCredits) }
     let showBars = UserDefaults.standard.bool(forKey: "showBars")
     let verticalBars = UserDefaults.standard.bool(forKey: "verticalBars")
     if showBars && !summary.isEmpty {
@@ -302,6 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(textItem)
       }
     }
+    menu.addItem(settingItem("Show Usage Credits", key: "showCredits"))
     menu.addItem(.separator())
     menu.addItem(NSMenuItem(title: "Refresh Now", action: #selector(refresh), keyEquivalent: "r"))
     menu.addItem(NSMenuItem(title: "Open Usage Page…", action: #selector(openUsagePage), keyEquivalent: "u"))
