@@ -20,7 +20,7 @@ struct Limit {
     case "seven_day": return "Weekly (all models)"
     case "seven_day_opus": return "Weekly (Opus)"
     case "seven_day_sonnet": return "Weekly (Sonnet)"
-    case "extra_usage": return "Usage credits"
+    case "extra_usage": return "Usage credits (monthly)"
     default: return key.replacingOccurrences(of: "_", with: " ").capitalized
     }
   }
