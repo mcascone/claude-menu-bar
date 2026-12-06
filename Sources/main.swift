@@ -11,6 +11,8 @@ struct Limit {
   let key: String
   let utilization: Double
   let resetsAt: Date?
+  // Only usage credits carry money, e.g. "$48.17 / $100.00".
+  let amount: String?
 
   var label: String {
     switch key {
@@ -18,6 +20,7 @@ struct Limit {
     case "seven_day": return "Weekly (all models)"
     case "seven_day_opus": return "Weekly (Opus)"
     case "seven_day_sonnet": return "Weekly (Sonnet)"
+    case "extra_usage": return "Usage credits"
     default: return key.replacingOccurrences(of: "_", with: " ").capitalized
     }
   }
@@ -78,7 +81,14 @@ func fetchLimits() async throws -> [Limit] {
   let order = ["five_hour", "seven_day"]
   return json.compactMap { key, value -> Limit? in
     guard let dict = value as? [String: Any], let utilization = dict["utilization"] as? Double else { return nil }
-    return Limit(key: key, utilization: utilization, resetsAt: (dict["resets_at"] as? String).flatMap(parseDate))
+    // Usage credits report money in minor units (cents), scaled by `decimal_places`.
+    var amount: String?
+    if let used = dict["used_credits"] as? Double, let limit = dict["monthly_limit"] as? Double {
+      let scale = pow(10, dict["decimal_places"] as? Double ?? 2)
+      let style = FloatingPointFormatStyle<Double>.Currency(code: dict["currency"] as? String ?? "USD")
+      amount = "\((used / scale).formatted(style)) / \((limit / scale).formatted(style))"
+    }
+    return Limit(key: key, utilization: utilization, resetsAt: (dict["resets_at"] as? String).flatMap(parseDate), amount: amount)
   }.sorted {
     (order.firstIndex(of: $0.key) ?? order.count, $0.key) < (order.firstIndex(of: $1.key) ?? order.count, $1.key)
   }
@@ -267,7 +277,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let menu = NSMenu()
     let resetFormat = Date.FormatStyle().weekday(.abbreviated).hour().minute()
     for limit in limits {
-      var text = "\(limit.label): \(Int(limit.utilization.rounded()))%"
+      let percent = "\(Int(limit.utilization.rounded()))%"
+      var text = "\(limit.label): " + (limit.amount.map { "\($0) (\(percent))" } ?? percent)
       if let resetsAt = limit.resetsAt { text += "  ·  resets \(resetsAt.formatted(resetFormat))" }
       menu.addItem(NSMenuItem(title: text, action: nil, keyEquivalent: ""))
     }
