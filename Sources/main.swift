@@ -115,11 +115,28 @@ func drawMeter(in bar: NSRect, utilization: Double, vertical: Bool) -> NSRect {
   return filled
 }
 
-// Draws each limit as a stacked label (`5` over `H`) beside a bar that fills bottom-up, like CPU/RAM meters.
-func verticalBarsImage(_ limits: [Limit]) -> NSImage {
+// Draws the text centered in the bar twice: normal over the empty track, then clipped to the filled part in a contrasting color.
+func drawCenteredText(_ text: NSString, in bar: NSRect, filled: NSRect, utilization: Double, font: NSFont) {
+  let isDark = NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+  let size = text.size(withAttributes: [.font: font])
+  let point = NSPoint(x: bar.midX - size.width / 2, y: bar.midY - size.height / 2)
+  text.draw(at: point, withAttributes: [.font: font, .foregroundColor: NSColor.labelColor])
+  NSGraphicsContext.saveGraphicsState()
+  NSBezierPath(rect: filled).addClip()
+  let contrast: NSColor = color(for: utilization) == .labelColor && isDark ? .black : .white
+  text.draw(at: point, withAttributes: [.font: font, .foregroundColor: contrast])
+  NSGraphicsContext.restoreGraphicsState()
+}
+
+// Draws each limit as a stacked label (`5` over `H`) beside a bar that fills bottom-up, like CPU/RAM meters,
+// optionally with the percent number (no `%`, to fit) centered in each bar.
+func verticalBarsImage(_ limits: [Limit], showText: Bool) -> NSImage {
   let digitFont = NSFont.systemFont(ofSize: 9, weight: .bold)
   let letterFont = NSFont.systemFont(ofSize: 8, weight: .bold)
-  let barWidth: CGFloat = 12, barHeight: CGFloat = 19
+  let textFont = NSFont.monospacedDigitSystemFont(ofSize: 8, weight: .semibold)
+  // Widen the bars just enough for the widest number, "100".
+  let barWidth: CGFloat = showText ? ceil(("100" as NSString).size(withAttributes: [.font: textFont]).width) + 3 : 12
+  let barHeight: CGFloat = 19
   let labelGap: CGFloat = 5, spacing: CGFloat = 8, height: CGFloat = 22
   // One attributed string per character so each sits on its own line; the number is a point larger than the unit.
   let labels = limits.map { limit in
@@ -141,7 +158,11 @@ func verticalBarsImage(_ limits: [Limit]) -> NSImage {
         char.draw(at: NSPoint(x: x + (ceil(labelWidth) - size.width) / 2, y: lineTop - (lineHeight + size.height) / 2))
       }
       x += ceil(labelWidth) + labelGap
-      _ = drawMeter(in: NSRect(x: x, y: (height - barHeight) / 2, width: barWidth, height: barHeight), utilization: limit.utilization, vertical: true)
+      let bar = NSRect(x: x, y: (height - barHeight) / 2, width: barWidth, height: barHeight)
+      let filled = drawMeter(in: bar, utilization: limit.utilization, vertical: true)
+      if showText {
+        drawCenteredText("\(Int(limit.utilization.rounded()))" as NSString, in: bar, filled: filled, utilization: limit.utilization, font: textFont)
+      }
       x += barWidth + spacing
     }
     return true
@@ -159,7 +180,6 @@ func barsImage(_ limits: [Limit], showText: Bool) -> NSImage {
   let width = labels.reduce(0) { $0 + $1.size().width + labelGap + barWidth } + spacing * CGFloat(limits.count - 1)
 
   return NSImage(size: NSSize(width: ceil(width), height: height), flipped: false) { _ in
-    let isDark = NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     var x: CGFloat = 0
     for (label, limit) in zip(labels, limits) {
       let labelSize = label.size()
@@ -167,20 +187,9 @@ func barsImage(_ limits: [Limit], showText: Bool) -> NSImage {
       x += labelSize.width + labelGap
 
       let bar = NSRect(x: x, y: (height - barHeight) / 2, width: barWidth, height: barHeight)
-      let fillColor = color(for: limit.utilization)
       let filled = drawMeter(in: bar, utilization: limit.utilization, vertical: false)
-
       if showText {
-        // Draw the percent twice: normal over the empty track, then clipped to the filled part in a contrasting color.
-        let text = "\(Int(limit.utilization.rounded()))%" as NSString
-        let textSize = text.size(withAttributes: [.font: textFont])
-        let point = NSPoint(x: bar.midX - textSize.width / 2, y: bar.midY - textSize.height / 2)
-        text.draw(at: point, withAttributes: [.font: textFont, .foregroundColor: NSColor.labelColor])
-        NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(rect: filled).addClip()
-        let contrast: NSColor = fillColor == .labelColor && isDark ? .black : .white
-        text.draw(at: point, withAttributes: [.font: textFont, .foregroundColor: contrast])
-        NSGraphicsContext.restoreGraphicsState()
+        drawCenteredText("\(Int(limit.utilization.rounded()))%" as NSString, in: bar, filled: filled, utilization: limit.utilization, font: textFont)
       }
       x += barWidth + spacing
     }
@@ -256,9 +265,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let showBars = UserDefaults.standard.bool(forKey: "showBars")
     let verticalBars = UserDefaults.standard.bool(forKey: "verticalBars")
     if showBars && !summary.isEmpty {
-      statusItem.button?.image = verticalBars
-        ? verticalBarsImage(summary)
-        : barsImage(summary, showText: UserDefaults.standard.bool(forKey: "showBarText"))
+      let showText = UserDefaults.standard.bool(forKey: "showBarText")
+      statusItem.button?.image = verticalBars ? verticalBarsImage(summary, showText: showText) : barsImage(summary, showText: showText)
       statusItem.button?.imagePosition = .imageLeading
       statusItem.button?.attributedTitle = NSAttributedString(string: error == nil ? "" : " ⚠︎", attributes: [.font: font])
     } else {
@@ -296,12 +304,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let verticalItem = settingItem("Vertical Bars", key: "verticalBars")
       verticalItem.indentationLevel = 1
       menu.addItem(verticalItem)
-      // Vertical bars are too narrow to hold the percent text.
-      if !verticalBars {
-        let textItem = settingItem("Show Percent in Bars", key: "showBarText")
-        textItem.indentationLevel = 1
-        menu.addItem(textItem)
-      }
+      let textItem = settingItem("Show Percent in Bars", key: "showBarText")
+      textItem.indentationLevel = 1
+      menu.addItem(textItem)
     }
     menu.addItem(settingItem("Show Usage Credits", key: "showCredits"))
     menu.addItem(.separator())
