@@ -159,9 +159,10 @@ func verticalBarsImage(_ limits: [Limit], showText: Bool) -> NSImage {
       }
       x += ceil(labelWidth) + labelGap
       let bar = NSRect(x: x, y: (height - barHeight) / 2, width: barWidth, height: barHeight)
-      let filled = drawMeter(in: bar, utilization: limit.utilization, vertical: true)
+      _ = drawMeter(in: bar, utilization: limit.utilization, vertical: true)
       if showText {
-        drawCenteredText("\(Int(limit.utilization.rounded()))" as NSString, in: bar, filled: filled, utilization: limit.utilization, font: textFont)
+        // The fill line crosses the digits here, so use the contrasting color for the whole number rather than splitting it.
+        drawCenteredText("\(Int(limit.utilization.rounded()))" as NSString, in: bar, filled: bar, utilization: limit.utilization, font: textFont)
       }
       x += barWidth + spacing
     }
