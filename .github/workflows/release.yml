@@ -1,0 +1,202 @@
+name: Release
+
+# Push a v* tag to release:  git tag v0.2.0 && git push origin v0.2.0
+# Builds a universal ClaudeUsage.app, signs it with the Developer ID Application
+# certificate, notarizes and staples it, and attaches the zip to a GitHub release
+# (prerelease if the tag has a "-"). Stable releases then bump the cask in
+# mcascone/homebrew-tap.
+#
+# Secrets (each step degrades gracefully when its secrets are missing):
+#   MACOS_APPLICATION_CERT      base64 Developer ID Application .p12
+#   MACOS_APPLICATION_CERT_PWD  its password
+#   APPLE_ID, APPLE_APP_PASSWORD, APPLE_TEAM_ID   notarization
+#   HOMEBREW_TAP_TOKEN          token that can push to mcascone/homebrew-tap
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  build:
+    name: Build, sign and notarize
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write  # create the release
+    env:
+      TAG: ${{ github.ref_name }}
+      APP: build/ClaudeUsage.app
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Version from tag
+        id: version
+        run: echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build universal app bundle
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          SDK=$(xcrun --show-sdk-path)
+          mkdir -p build "$APP/Contents/MacOS"
+          for arch in arm64 x86_64; do
+            xcrun swiftc -O -sdk "$SDK" -target "$arch-apple-macos13.0" \
+              -o "build/ClaudeUsage-$arch" Sources/main.swift
+          done
+          lipo -create -output "$APP/Contents/MacOS/ClaudeUsage" build/ClaudeUsage-arm64 build/ClaudeUsage-x86_64
+          cp Info.plist "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $VERSION" "$APP/Contents/Info.plist" \
+            || /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP/Contents/Info.plist"
+          lipo -info "$APP/Contents/MacOS/ClaudeUsage"
+
+      - name: Sign with Developer ID
+        id: sign
+        env:
+          MACOS_APPLICATION_CERT: ${{ secrets.MACOS_APPLICATION_CERT }}
+          MACOS_APPLICATION_CERT_PWD: ${{ secrets.MACOS_APPLICATION_CERT_PWD }}
+        run: |
+          if [ -z "$MACOS_APPLICATION_CERT" ]; then
+            echo "::warning::MACOS_APPLICATION_CERT not set; releasing an unsigned app"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          echo "$MACOS_APPLICATION_CERT" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$MACOS_APPLICATION_CERT_PWD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security list-keychains -d user -s "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+
+          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::No Developer ID Application identity in the imported certificate"
+            exit 1
+          fi
+          # Hardened runtime and a secure timestamp are required for notarization.
+          codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"
+          codesign --verify --strict --verbose=2 "$APP"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "✓ Signed as $IDENTITY" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Notarize and staple
+        if: steps.sign.outputs.signed == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$APPLE_ID" ] || [ -z "$APPLE_APP_PASSWORD" ] || [ -z "$APPLE_TEAM_ID" ]; then
+            echo "::warning::Notarization credentials not set; the app is signed but not notarized"
+            exit 0
+          fi
+          ditto -c -k --keepParent "$APP" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+            --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+            --wait --output-format json | tee "$RUNNER_TEMP/notary.json"
+          STATUS=$(plutil -extract status raw "$RUNNER_TEMP/notary.json")
+          if [ "$STATUS" != "Accepted" ]; then
+            ID=$(plutil -extract id raw "$RUNNER_TEMP/notary.json")
+            xcrun notarytool log "$ID" --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID"
+            echo "::error::Notarization status: $STATUS"
+            exit 1
+          fi
+          xcrun stapler staple "$APP"
+          xcrun stapler validate "$APP"
+          spctl --assess --type execute --verbose "$APP"
+          echo "✓ Notarized and stapled" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          ZIP="build/ClaudeUsage-${VERSION}.zip"
+          ditto -c -k --keepParent "$APP" "$ZIP"
+          FLAGS=()
+          [[ "$TAG" == *-* ]] && FLAGS+=(--prerelease)
+          gh release create "$TAG" "$ZIP" -R "${{ github.repository }}" \
+            --verify-tag --generate-notes --title "$TAG" "${FLAGS[@]}"
+          echo "✓ Released $ZIP" >> "$GITHUB_STEP_SUMMARY"
+
+  homebrew:
+    name: Bump Homebrew cask
+    needs: build
+    if: ${{ !contains(github.ref_name, '-') }}  # stable releases only
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: homebrew-tap
+    env:
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.build.outputs.version }}
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - name: Check tap token
+        id: token
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN not set; skipping cask bump"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v6
+        if: steps.token.outputs.present == 'true'
+        with:
+          repository: mcascone/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+      - name: Write cask
+        if: steps.token.outputs.present == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" -R "${{ github.repository }}" -p "ClaudeUsage-${VERSION}.zip" -O app.zip
+          SHA256=$(sha256sum app.zip | cut -d' ' -f1)
+          rm app.zip
+
+          # The whole cask is written each release, so the tap needs no setup beyond existing.
+          mkdir -p Casks
+          cat > Casks/claude-usage.rb <<EOF
+          cask "claude-usage" do
+            version "${VERSION}"
+            sha256 "${SHA256}"
+
+            url "https://github.com/${{ github.repository }}/releases/download/v#{version}/ClaudeUsage-#{version}.zip"
+            name "Claude Usage"
+            desc "Menu bar meter for Claude plan usage limits"
+            homepage "https://github.com/${{ github.repository }}"
+
+            livecheck do
+              url :url
+              strategy :github_latest
+            end
+
+            depends_on macos: ">= :ventura"
+
+            app "ClaudeUsage.app"
+
+            uninstall quit: "com.mcascone.claude-usage"
+
+            zap trash: "~/Library/Preferences/com.mcascone.claude-usage.plist"
+          end
+          EOF
+          cat Casks/claude-usage.rb
+
+          git add Casks/claude-usage.rb
+          if git diff --cached --quiet; then
+            echo "Cask already at ${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "claude-usage ${VERSION}"
+          git push
+          echo "✓ Cask bumped to ${VERSION} (sha256 ${SHA256})" >> "$GITHUB_STEP_SUMMARY"
