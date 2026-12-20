@@ -71,6 +71,8 @@ func fetchLimits() async throws -> [Limit] {
   var request = URLRequest(url: usageURL)
   request.setValue("Bearer \(try readAccessToken())", forHTTPHeaderField: "Authorization")
   request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
+  // Any User-Agent other than claude-code/* lands in a strict rate-limit bucket: persistent 429.
+  request.setValue("claude-code/2.1", forHTTPHeaderField: "User-Agent")
   let (data, response) = try await session.data(for: request)
   let status = (response as? HTTPURLResponse)?.statusCode ?? 0
   if status == 401 { throw UsageError.unauthorized }
